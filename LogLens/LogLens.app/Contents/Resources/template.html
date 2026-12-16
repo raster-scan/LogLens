@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>LogLens — macOS Unified Log Interpreter</title>
 <style>
+  /* --- Theme Tokens (Light & Automatic macOS Dark Mode) --- */
   :root {
     --bg: #f5f5f7;
     --surface: #ffffff;
@@ -55,6 +56,8 @@
       --insight-border: #2a4c7a;
     }
   }
+
+  /* --- Base Layout & Sticky Header --- */
   * { box-sizing: border-box; }
   body {
     margin: 0;
@@ -101,6 +104,8 @@
   button.mini-btn { font-size: 11px; padding: 3px 8px; border-radius: 6px; }
   button:disabled { opacity: 0.6; cursor: not-allowed; }
   .container { max-width: 1260px; margin: 0 auto; padding: 18px 24px 40px; }
+
+  /* --- Filter Panel, AI Panel & Drag-Drop Zone --- */
   .panel {
     background: var(--surface); border: 1px solid var(--border);
     border-radius: 12px; padding: 16px; margin-bottom: 16px;
@@ -157,6 +162,8 @@
     justify-content: space-between; gap: 10px; background: var(--bg);
   }
   .drop-zone.dragover { border-color: var(--accent); background: var(--insight-bg); color: var(--text); }
+
+  /* --- Stats Cards, Insights Banner & Log Entries --- */
   .stats-bar {
     display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
     gap: 10px; margin-bottom: 16px;
@@ -202,6 +209,8 @@
     text-align: center; padding: 40px 20px; color: var(--muted);
     background: var(--surface); border: 1px dashed var(--border); border-radius: 12px;
   }
+
+  /* --- Collapsible Optional API Section & Floating Toast --- */
   details.api-details {
     margin-top: 10px;
     border-top: 1px solid var(--ai-border);
@@ -251,6 +260,7 @@
 </header>
 
 <div class="container">
+  <!-- Search & Severity Filtering Controls -->
   <div class="panel controls-grid">
     <div class="control-row">
       <span class="control-label">Search</span>
@@ -277,7 +287,7 @@
     </div>
   </div>
 
-  <!-- Explain with Gemini Panel -->
+  <!-- Key-Free Gemini Side Window Panel (with Optional Collapsed API Key UI) -->
   <div class="ai-panel">
     <div class="ai-header">
       <h2>Ask Gemini (No API Key Needed)</h2>
@@ -311,6 +321,7 @@
   </div>
   <div id="toastBanner" class="toast hidden"></div>
 
+  <!-- Summary Counts & Log Entries -->
   <div id="statsBar" class="stats-bar">
     <div class="stat-card"><div class="label">Shown Entries</div><div class="value" id="statShown">0</div></div>
     <div class="stat-card"><div class="label">Faults</div><div class="value" id="statFaults">0</div></div>
@@ -322,9 +333,16 @@
   <div id="logList" class="log-list"></div>
 </div>
 
+<!-- Placeholder replaced at launch time by LogLens/Contents/MacOS/LogLens with
+     <script id="loglens-meta"> and <script id="loglens-data"> tags. -->
 <!--LOGLENS_DATA_MARKER-->
 
 <script>
+// =============================================================================
+// 1. Noise Filtering & Plain-English Pattern Dictionaries
+// =============================================================================
+// Routine background subsystems and daemons hidden when "Hide routine chatter"
+// is enabled (Error and Fault entries are NEVER hidden).
 const NOISY_SUBSYSTEMS = new Set([
   "com.apple.runningboard", "com.apple.xpc", "com.apple.biome",
   "com.apple.duetactivityscheduler", "com.apple.CoreAnalytics",
@@ -338,6 +356,7 @@ const NOISY_PROCESSES = new Set([
   "lsd", "containermanagerd", "symptomsd", "biomed", "contextstored"
 ]);
 
+// Regex rules that translate common macOS error codes & subsystems into plain English.
 const EXPLAINER_RULES = [
   [/EXC_BAD_ACCESS|SIGSEGV/i, "Memory Access Crash (EXC_BAD_ACCESS / SIGSEGV)", "A process tried to read or write invalid memory. Usually indicates a software bug, corrupted plugin, or incompatible binary."],
   [/EXC_CRASH|SIGABRT/i, "Process Aborted (EXC_CRASH / SIGABRT)", "The app intentionally terminated itself after hitting an unrecoverable internal error or failed assertion."],
@@ -358,6 +377,10 @@ const LS_KEY_NAME = "loglens_gemini_api_key";
 let rawEntries = [];
 let filteredEntries = [];
 
+// =============================================================================
+// 2. Log Parsing & Normalization Helpers
+// =============================================================================
+// Handles both JSON arrays and newline-delimited JSON (NDJSON) from `log show`.
 function parseRawLogText(text) {
   const trimmed = (text || "").trim();
   if (!trimmed) return [];
@@ -379,6 +402,7 @@ function parseRawLogText(text) {
   return out;
 }
 
+// Extract a short process name from `process` or `processImagePath`.
 function normalizeProcess(item) {
   if (item.process) return String(item.process);
   if (item.processImagePath) {
@@ -388,6 +412,7 @@ function normalizeProcess(item) {
   return "unknown";
 }
 
+// Return true if the entry is routine background chatter (never hides Error/Fault).
 function isNoisy(item, proc, sev) {
   const s = sev.toLowerCase();
   if (s === "error" || s === "fault") return false;
@@ -396,6 +421,7 @@ function isNoisy(item, proc, sev) {
   return false;
 }
 
+// Match an entry against EXPLAINER_RULES for inline plain-English context.
 function explainEntry(proc, sub, msg) {
   const combined = `${proc} ${sub} ${msg}`;
   for (const [re, title, summary] of EXPLAINER_RULES) {
@@ -404,6 +430,11 @@ function explainEntry(proc, sub, msg) {
   return null;
 }
 
+// =============================================================================
+// 3. Filtering & Rendering Engine
+// =============================================================================
+// Applies keyword, process, subsystem, severity, and noise filters, then updates
+// stats cards, pattern insights, and the log list (newest-first, capped at 600).
 function renderAll() {
   const kw = document.getElementById("filterKeyword").value.trim().toLowerCase();
   const procFilter = document.getElementById("filterProcess").value.trim().toLowerCase();
@@ -481,7 +512,7 @@ function renderAll() {
     return `
       <div class="log-item">
         <div class="log-meta">
-          <span class="sev-badge sev-${escapeHtml(e.severity)}">${escapeHtml(e.severity)}</span>
+          <span class="sev-badge sev-${String(e.severity || "Default").replace(/[^a-zA-Z0-9_-]/g, "")}">${escapeHtml(e.severity)}</span>
           <span class="proc-tag">${escapeHtml(e.process)}${e.pid ? ` (${e.pid})` : ""}</span>
           ${e.subsystem ? `<span class="sub-tag">${escapeHtml(e.subsystem)}</span>` : ""}
           ${explainBtn}
@@ -493,6 +524,11 @@ function renderAll() {
   }).join("");
 }
 
+// =============================================================================
+// 4. Gemini Prompt Builder, Clipboard Copy & Side-Window / API Integration
+// =============================================================================
+// Deduplicates repeated log lines (prioritizing Faults and Errors) and caps at
+// 35 unique patterns so prompts stay concise for Gemini Web and free-tier APIs.
 function buildCompactPrompt(entriesSubset) {
   const prioritized = [
     ...entriesSubset.filter(e => e.severity === "Fault"),
@@ -529,6 +565,7 @@ function buildCompactPrompt(entriesSubset) {
   ].join("\n");
 }
 
+// Format Gemini API markdown response into clean HTML headings and paragraphs.
 function formatGeminiResponse(text) {
   const lines = String(text || "").split(/\r?\n/);
   let html = "";
@@ -546,6 +583,7 @@ function formatGeminiResponse(text) {
   return html || `<p>${escapeHtml(text)}</p>`;
 }
 
+// Optional direct Google AI Studio API call (only used when user enters a key).
 async function callGemini(promptText, label) {
   const out = document.getElementById("geminiOutput");
   const apiKey = document.getElementById("geminiApiKey").value.trim();
@@ -553,7 +591,7 @@ async function callGemini(promptText, label) {
 
   if (!apiKey) {
     copyTextFallback(promptText);
-    out.innerHTML = `<p><strong>No API key entered.</strong> Copied the ${escapeHtml(label)} prompt to your clipboard—paste it into <a href="https://gemini.google.com" target="_blank" rel="noopener">gemini.google.com</a>, or paste a free Google AI Studio key above.</p>`;
+    out.innerHTML = `<p><strong>No API key entered.</strong> Copied the ${escapeHtml(label)} prompt to your clipboard—paste it into <a href="https://gemini.google.com/app" target="_blank" rel="noopener">gemini.google.com</a>, or paste a free Google AI Studio key above.</p>`;
     out.classList.remove("hidden");
     return;
   }
@@ -583,6 +621,7 @@ async function callGemini(promptText, label) {
   }
 }
 
+// Show a temporary floating toast notification.
 let toastTimer = null;
 function showToast(msg) {
   const el = document.getElementById("toastBanner");
@@ -593,12 +632,24 @@ function showToast(msg) {
   toastTimer = setTimeout(() => el.classList.add("hidden"), 4000);
 }
 
+// Copy prompt and open gemini.google.com/app in a side-by-side popup window,
+// handling popup blockers gracefully with a direct clickable fallback link.
 function copyAndOpenGemini(promptText) {
   copyTextFallback(promptText);
-  showToast("Copied! Press Cmd+V in the Gemini window");
-  window.open("https://gemini.google.com/app", "LogLensGemini", "width=520,height=880,left=900,top=40");
+  const win = window.open("https://gemini.google.com/app", "LogLensGemini", "width=520,height=880,left=900,top=40");
+  if (!win || win.closed || typeof win.closed === "undefined") {
+    showToast("Copied! Popup blocked — click Open Gemini Window");
+    const out = document.getElementById("geminiOutput");
+    if (out) {
+      out.innerHTML = `<p><strong>Prompt copied to clipboard!</strong> Your browser blocked the automatic popup window. Click <a href="https://gemini.google.com/app" target="_blank" rel="noopener">Open Gemini Window</a> and press <strong>Cmd+V</strong>.</p>`;
+      out.classList.remove("hidden");
+    }
+  } else {
+    showToast("Copied! Press Cmd+V in the Gemini window");
+  }
 }
 
+// Handler for the "Ask Gemini" button on individual Error/Fault rows.
 window.askGeminiSingle = function(idx) {
   const entry = filteredEntries[idx];
   if (!entry) return;
@@ -606,11 +657,13 @@ window.askGeminiSingle = function(idx) {
   copyAndOpenGemini(promptText);
 };
 
+// Clipboard copy with legacy textarea fallback for file:// URLs where
+// navigator.clipboard may be restricted by browser security policies.
 function copyTextFallback(text) {
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(text).catch(() => legacyCopy(text));
-  } else {
+  if (window.location.protocol === "file:" || !navigator.clipboard || !navigator.clipboard.writeText) {
     legacyCopy(text);
+  } else {
+    navigator.clipboard.writeText(text).catch(() => legacyCopy(text));
   }
 }
 
@@ -631,6 +684,9 @@ function escapeHtml(str) {
   }[ch]));
 }
 
+// =============================================================================
+// 5. Event Wiring, File Drag-and-Drop & Startup Initialization
+// =============================================================================
 function initGeminiControls() {
   try {
     const saved = localStorage.getItem(LS_KEY_NAME);
@@ -692,6 +748,7 @@ function initGeminiControls() {
   });
 }
 
+// Read #loglens-meta and #loglens-data injected at launch time and render.
 function loadEmbeddedData() {
   const metaEl = document.getElementById("loglens-meta");
   if (metaEl) {
@@ -700,6 +757,13 @@ function loadEmbeddedData() {
       const fb = meta.readOnlyFallback ? " · /tmp fallback" : "";
       document.getElementById("metaSubtitle").textContent =
         `${meta.source} · ${meta.range} · ${meta.topic} · ${meta.generatedAt}${fb}`;
+      if (meta.logError) {
+        const out = document.getElementById("geminiOutput");
+        if (out) {
+          out.innerHTML = `<p style="color:var(--fault-fg)"><strong>Log Query Warning:</strong> ${escapeHtml(meta.logError)}</p>`;
+          out.classList.remove("hidden");
+        }
+      }
     } catch (_) {}
   }
   const dataEl = document.getElementById("loglens-data");
@@ -709,6 +773,7 @@ function loadEmbeddedData() {
   renderAll();
 }
 
+// Load a user-selected or drag-and-dropped .json file from `log show --style json`.
 function handleFileObject(file) {
   if (!file) return;
   const reader = new FileReader();

@@ -1,7 +1,19 @@
 #!/bin/sh
+# ==============================================================================
+# LogLens Launcher (Zero-Dependency macOS Unified Log Viewer)
+# Uses ONLY built-in macOS tools: /bin/sh, osascript, log, awk, sed, and open.
+# ==============================================================================
+
+# Exit on undefined variables (-u), but handle command errors explicitly so we
+# can log failures and show friendly macOS dialogs instead of dying silently.
 set -u
 
-# Strictly relative to the .app bundle's current location (works with spaces, SSDs, USBs)
+# ------------------------------------------------------------------------------
+# 1. Resolve Bundle & Parent Paths Dynamically (Portability)
+# ------------------------------------------------------------------------------
+# $0 is the path to this script (LogLens.app/Contents/MacOS/LogLens).
+# By stepping up relative directories (".."), the app works from Desktop,
+# Applications, external SSDs, or USB flash drives—even with spaces in paths.
 MACOS_DIR="$(cd "$(dirname "$0")" && pwd)"
 CONTENTS_DIR="$(cd "$MACOS_DIR/.." && pwd)"
 APP_BUNDLE_DIR="$(cd "$CONTENTS_DIR/.." && pwd)"
@@ -9,7 +21,12 @@ BUNDLE_PARENT_DIR="$(cd "$APP_BUNDLE_DIR/.." && pwd)"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
 TEMPLATE_HTML="$RESOURCES_DIR/template.html"
 
-# Resolve portable LogLens-Data folder next to LogLens.app, or fall back to /tmp/LogLens-Data
+# ------------------------------------------------------------------------------
+# 2. Set Up Portable Data Folder & Launch Logging
+# ------------------------------------------------------------------------------
+# Prefer storing reports, exports, and launch.log in LogLens-Data/ right next
+# to LogLens.app (never in ~/Library). If the drive/folder is mounted read-only,
+# fall back cleanly to /tmp/LogLens-Data.
 DATA_DIR="$BUNDLE_PARENT_DIR/LogLens-Data"
 READ_ONLY_FALLBACK="false"
 if mkdir -p "$DATA_DIR" 2>/dev/null && touch "$DATA_DIR/.write_test" 2>/dev/null; then
@@ -20,6 +37,7 @@ else
     mkdir -p "$DATA_DIR" 2>/dev/null || true
 fi
 
+# Record startup diagnostics in launch.log to help troubleshoot any launch issue.
 LOG_FILE="$DATA_DIR/launch.log"
 {
     echo "=== LogLens Zero-Dep launch $(date) ==="
@@ -27,26 +45,35 @@ LOG_FILE="$DATA_DIR/launch.log"
     echo "DATA_DIR=$DATA_DIR (fallback=$READ_ONLY_FALLBACK)"
 } > "$LOG_FILE" 2>&1
 
+# Verify the HTML report template exists inside Contents/Resources/.
 if [ ! -f "$TEMPLATE_HTML" ]; then
     echo "ERROR: template.html missing" >> "$LOG_FILE"
     /usr/bin/osascript -e 'display dialog "LogLens template.html is missing inside the app bundle." buttons {"OK"} default button "OK" with icon stop with title "LogLens"' >/dev/null 2>&1 || true
     exit 1
 fi
 
-# Auto-detect .logarchive bundles in the same folder as LogLens.app or LogLens-Data
+# ------------------------------------------------------------------------------
+# 3. Auto-Detect .logarchive Bundles Alongside LogLens.app
+# ------------------------------------------------------------------------------
+# Scan both the parent LogLens/ folder and LogLens-Data/ for any *.logarchive
+# bundles so they appear as one-click choices in Step 1 (ideal for USB toolkits).
 DETECTED_ITEMS=""
 for d in "$BUNDLE_PARENT_DIR" "$DATA_DIR"; do
     if [ -d "$d" ]; then
         for item in "$d"/*.logarchive; do
             if [ -e "$item" ]; then
                 NAME="$(basename "$item")"
-                DETECTED_ITEMS="$DETECTED_ITEMS, \"Archive: $NAME\""
+                ESC_NAME="$(printf '%s' "$NAME" | /usr/bin/sed 's/\\/\\\\/g; s/"/\\"/g')"
+                DETECTED_ITEMS="$DETECTED_ITEMS, \"Archive: $ESC_NAME\""
             fi
         done
     fi
 done
 
-# 1. Source selection dialog
+# ------------------------------------------------------------------------------
+# 4. Native macOS 3-Step Picker via osascript
+# ------------------------------------------------------------------------------
+# Step 1: Choose log source (Live Local Mac, file picker, or auto-detected archive).
 SOURCE_CHOICE=$(/usr/bin/osascript <<OSA 2>>"$LOG_FILE"
 set choiceList to {"Live Local Mac", "Choose .logarchive File..."$DETECTED_ITEMS}
 set picked to choose from list choiceList with title "LogLens — Step 1 of 3" with prompt "Select log source to inspect:" default items {"Live Local Mac"}
@@ -59,6 +86,7 @@ if [ -z "$SOURCE_CHOICE" ] || [ "$SOURCE_CHOICE" = "CANCELLED" ]; then
     exit 0
 fi
 
+# Resolve the chosen source into ARCHIVE_PATH (empty for Live Local Mac).
 ARCHIVE_PATH=""
 SOURCE_LABEL="Live Local Mac"
 if [ "$SOURCE_CHOICE" = "Choose .logarchive File..." ]; then
@@ -77,7 +105,7 @@ elif printf '%s' "$SOURCE_CHOICE" | grep -q "^Archive: "; then
     SOURCE_LABEL="$ARCH_NAME"
 fi
 
-# 2. Time range selection dialog
+# Step 2: Choose time range (mapped to `log show --last <duration>`).
 RANGE_CHOICE=$(/usr/bin/osascript <<'OSA' 2>>"$LOG_FILE"
 set picked to choose from list {"Last 15 min", "Last 1 hour", "Last 6 hours", "Last 24 hours"} with title "LogLens — Step 2 of 3" with prompt "Select time range:" default items {"Last 15 min"}
 if picked is false then return "CANCELLED"
@@ -97,7 +125,7 @@ case "$RANGE_CHOICE" in
     *) LAST_ARG="15m" ;;
 esac
 
-# 3. Focus preset selection dialog
+# Step 3: Choose focus preset (mapped to `log show --predicate <filter>`).
 TOPIC_CHOICE=$(/usr/bin/osascript <<'OSA' 2>>"$LOG_FILE"
 set picked to choose from list {"All (Filtered)", "Errors & Faults", "Crashes", "Network / Wi-Fi", "Security / Auth", "Kernel / Hardware"} with title "LogLens — Step 3 of 3" with prompt "Select focus preset:" default items {"All (Filtered)"}
 if picked is false then return "CANCELLED"
@@ -109,6 +137,7 @@ if [ -z "$TOPIC_CHOICE" ] || [ "$TOPIC_CHOICE" = "CANCELLED" ]; then
     exit 0
 fi
 
+# Build the macOS Unified Log predicate string for the selected topic.
 PREDICATE=""
 case "$TOPIC_CHOICE" in
     "Errors & Faults")
@@ -128,12 +157,17 @@ case "$TOPIC_CHOICE" in
         ;;
 esac
 
+# ------------------------------------------------------------------------------
+# 5. Query macOS Unified Logs (/usr/bin/log show --style json)
+# ------------------------------------------------------------------------------
+# Show a non-blocking notification while `log show` collects entries.
 /usr/bin/osascript -e 'display notification "Querying macOS Unified Logs…" with title "LogLens"' >/dev/null 2>&1 || true
 
 RAW_JSON="$DATA_DIR/loglens_raw_$$.json"
 REPORT_HTML="$DATA_DIR/LogLens-Report.html"
 ERR_TXT="$DATA_DIR/loglens_err_$$.txt"
 
+# Run `log show` with --info and optional --predicate / archive path.
 LOG_OK=0
 if [ -n "$PREDICATE" ] && [ -n "$ARCHIVE_PATH" ]; then
     /usr/bin/log show --style json --info --last "$LAST_ARG" --predicate "$PREDICATE" "$ARCHIVE_PATH" > "$RAW_JSON" 2> "$ERR_TXT" || LOG_OK=$?
@@ -145,12 +179,19 @@ else
     /usr/bin/log show --style json --info --last "$LAST_ARG" > "$RAW_JSON" 2> "$ERR_TXT" || LOG_OK=$?
 fi
 
+# If `log show` failed with empty output, log the error and fall back to [].
+LOG_ERR_MSG=""
 if [ "$LOG_OK" -ne 0 ] && [ ! -s "$RAW_JSON" ]; then
-    ERR_MSG="$(cat "$ERR_TXT" 2>/dev/null || echo 'Unknown log command error')"
-    echo "log show failed ($LOG_OK): $ERR_MSG" >> "$LOG_FILE"
+    LOG_ERR_MSG="$(cat "$ERR_TXT" 2>/dev/null || echo 'Unknown log command error')"
+    echo "log show failed ($LOG_OK): $LOG_ERR_MSG" >> "$LOG_FILE"
     printf '[]' > "$RAW_JSON"
 fi
 
+# ------------------------------------------------------------------------------
+# 6. Safely Escape JSON & Assemble Self-Contained LogLens-Report.html
+# ------------------------------------------------------------------------------
+# Escape "</" as "<\/" so a log message containing "</script>" cannot break out
+# of the embedded <script id="loglens-data" type="application/json"> tag.
 ESCAPED_JSON="$DATA_DIR/loglens_escaped_$$.json"
 if [ -s "$RAW_JSON" ]; then
     /usr/bin/sed 's#</#<\\/#g' "$RAW_JSON" > "$ESCAPED_JSON"
@@ -158,23 +199,26 @@ else
     printf '[]' > "$ESCAPED_JSON"
 fi
 
+# Escape backslashes and double-quotes for metadata JSON fields.
 ESC_SOURCE="$(printf '%s' "$SOURCE_LABEL" | /usr/bin/sed 's/\\/\\\\/g; s/"/\\"/g')"
 ESC_RANGE="$(printf '%s' "$RANGE_CHOICE" | /usr/bin/sed 's/\\/\\\\/g; s/"/\\"/g')"
 ESC_TOPIC="$(printf '%s' "$TOPIC_CHOICE" | /usr/bin/sed 's/\\/\\\\/g; s/"/\\"/g')"
 ESC_DATADIR="$(printf '%s' "$DATA_DIR" | /usr/bin/sed 's/\\/\\\\/g; s/"/\\"/g')"
+ESC_LOGERR="$(printf '%s' "$LOG_ERR_MSG" | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/\\/\\\\/g; s/"/\\"/g')"
 NOW_STR="$(date '+%Y-%m-%d %H:%M:%S')"
 
-# Assemble self-contained HTML report using built-in awk/sed/cat
+# Split template.html at <!--LOGLENS_DATA_MARKER--> using built-in awk/cat,
+# injecting #loglens-meta and #loglens-data inline so the report works offline.
 {
     /usr/bin/awk '/<!--LOGLENS_DATA_MARKER-->/{exit} {print}' "$TEMPLATE_HTML"
-    printf '<script id="loglens-meta" type="application/json">{"source":"%s","range":"%s","topic":"%s","dataDir":"%s","readOnlyFallback":%s,"generatedAt":"%s"}</script>\n' \
-        "$ESC_SOURCE" "$ESC_RANGE" "$ESC_TOPIC" "$ESC_DATADIR" "$READ_ONLY_FALLBACK" "$NOW_STR"
+    printf '<script id="loglens-meta" type="application/json">{"source":"%s","range":"%s","topic":"%s","dataDir":"%s","readOnlyFallback":%s,"generatedAt":"%s","logError":"%s"}</script>\n' \
+        "$ESC_SOURCE" "$ESC_RANGE" "$ESC_TOPIC" "$ESC_DATADIR" "$READ_ONLY_FALLBACK" "$NOW_STR" "$ESC_LOGERR"
     printf '<script id="loglens-data" type="application/json">\n'
     cat "$ESCAPED_JSON"
     printf '\n</script>\n'
     /usr/bin/awk 'found{print} /<!--LOGLENS_DATA_MARKER-->/{found=1}' "$TEMPLATE_HTML"
 } > "$REPORT_HTML"
 
+# Clean up temporary raw files and open the report in the default macOS browser.
 rm -f "$RAW_JSON" "$ESCAPED_JSON" "$ERR_TXT"
-
 /usr/bin/open "$REPORT_HTML"
