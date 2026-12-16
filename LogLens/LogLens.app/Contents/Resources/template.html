@@ -202,6 +202,33 @@
     text-align: center; padding: 40px 20px; color: var(--muted);
     background: var(--surface); border: 1px dashed var(--border); border-radius: 12px;
   }
+  details.api-details {
+    margin-top: 10px;
+    border-top: 1px solid var(--ai-border);
+    padding-top: 8px;
+    font-size: 13px;
+  }
+  details.api-details summary {
+    cursor: pointer;
+    color: var(--muted);
+    font-weight: 500;
+    user-select: none;
+  }
+  details.api-details summary:hover { color: var(--text); }
+  details.api-details .ai-controls { margin-top: 10px; }
+  .toast {
+    position: fixed;
+    bottom: 24px;
+    right: 24px;
+    background: #1d1d1f;
+    color: #fff;
+    padding: 10px 16px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 500;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+    z-index: 100;
+  }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -253,31 +280,36 @@
   <!-- Explain with Gemini Panel -->
   <div class="ai-panel">
     <div class="ai-header">
-      <h2>Explain with Gemini (Free Tier)</h2>
+      <h2>Ask Gemini (No API Key Needed)</h2>
       <div style="font-size:12px;">
-        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Get free API key (no card)</a>
-        &nbsp;·&nbsp;
-        <a href="https://gemini.google.com" target="_blank" rel="noopener">Open Gemini Web</a>
+        <a href="https://gemini.google.com/app" target="_blank" rel="noopener">gemini.google.com</a>
       </div>
     </div>
     <div class="ai-controls">
-      <input type="password" id="geminiApiKey" placeholder="Paste Google AI Studio API key (optional)…" style="flex:1; min-width:220px;">
-      <select id="geminiModel" title="Select free-tier Gemini model">
-        <option value="gemini-3.8-flash" selected>gemini-3.8-flash (default)</option>
-        <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
-        <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
-      </select>
-      <label class="toggle" title="Store key in this browser's localStorage">
-        <input type="checkbox" id="rememberKey"> Remember key
-      </label>
-      <button id="explainSummaryBtn" class="ai-btn">Explain Filtered Logs</button>
-      <button id="copyPromptBtn" title="Copy compact prompt to paste into gemini.google.com">Copy Prompt for Gemini</button>
+      <button id="copyOpenGeminiBtn" class="ai-btn">Copy &amp; Open Gemini Side Window</button>
+      <button id="copyPromptBtn" title="Copy compact prompt to clipboard without opening a window">Copy Prompt Only</button>
     </div>
-    <p class="ai-privacy">
-      Privacy note: Free-tier Gemini API prompts may be used by Google to improve products—avoid sending sensitive credentials, tokens, or personal data. No API key? Click <strong>Copy Prompt for Gemini</strong> and paste into <a href="https://gemini.google.com" target="_blank" rel="noopener">gemini.google.com</a>.
-    </p>
+    <details class="api-details">
+      <summary>Optional: Direct API Key (No Copy-Paste)</summary>
+      <div class="ai-controls">
+        <input type="password" id="geminiApiKey" placeholder="Paste Google AI Studio API key…" style="flex:1; min-width:220px;">
+        <select id="geminiModel" title="Select free-tier Gemini model">
+          <option value="gemini-3.8-flash" selected>gemini-3.8-flash (default)</option>
+          <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+          <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
+        </select>
+        <label class="toggle" title="Store key in this browser's localStorage">
+          <input type="checkbox" id="rememberKey"> Remember key
+        </label>
+        <button id="explainSummaryBtn" class="primary">Explain Filtered Logs</button>
+      </div>
+      <p class="ai-privacy">
+        Get a free key (no credit card) at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. Privacy note: Free-tier API prompts may be used by Google to improve products—avoid sending sensitive credentials, tokens, or personal data.
+      </p>
+    </details>
     <div id="geminiOutput" class="ai-output hidden"></div>
   </div>
+  <div id="toastBanner" class="toast hidden"></div>
 
   <div id="statsBar" class="stats-bar">
     <div class="stat-card"><div class="label">Shown Entries</div><div class="value" id="statShown">0</div></div>
@@ -444,7 +476,7 @@ function renderAll() {
       ? `<div class="log-explain"><span class="exp-title">${escapeHtml(e.explanation.title)}:</span> ${escapeHtml(e.explanation.summary)}</div>`
       : "";
     const explainBtn = (e.severity === "Fault" || e.severity === "Error")
-      ? `<button class="mini-btn" onclick="explainSingle(${idx})">Explain</button>`
+      ? `<button class="mini-btn" onclick="askGeminiSingle(${idx})">Ask Gemini</button>`
       : "";
     return `
       <div class="log-item">
@@ -551,12 +583,27 @@ async function callGemini(promptText, label) {
   }
 }
 
-window.explainSingle = function(idx) {
+let toastTimer = null;
+function showToast(msg) {
+  const el = document.getElementById("toastBanner");
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 4000);
+}
+
+function copyAndOpenGemini(promptText) {
+  copyTextFallback(promptText);
+  showToast("Copied! Press Cmd+V in the Gemini window");
+  window.open("https://gemini.google.com/app", "LogLensGemini", "width=520,height=880,left=900,top=40");
+}
+
+window.askGeminiSingle = function(idx) {
   const entry = filteredEntries[idx];
   if (!entry) return;
   const promptText = buildCompactPrompt([entry]);
-  document.getElementById("geminiOutput").scrollIntoView({ behavior: "smooth", block: "nearest" });
-  callGemini(promptText, `${entry.process} ${entry.severity}`);
+  copyAndOpenGemini(promptText);
 };
 
 function copyTextFallback(text) {
@@ -619,6 +666,17 @@ function initGeminiControls() {
     callGemini(promptText, `${filteredEntries.length} filtered logs`);
   });
 
+  document.getElementById("copyOpenGeminiBtn").addEventListener("click", () => {
+    const out = document.getElementById("geminiOutput");
+    if (!filteredEntries.length) {
+      out.innerHTML = "<p>No filtered log entries to send to Gemini.</p>";
+      out.classList.remove("hidden");
+      return;
+    }
+    const promptText = buildCompactPrompt(filteredEntries);
+    copyAndOpenGemini(promptText);
+  });
+
   document.getElementById("copyPromptBtn").addEventListener("click", () => {
     const out = document.getElementById("geminiOutput");
     if (!filteredEntries.length) {
@@ -628,7 +686,8 @@ function initGeminiControls() {
     }
     const promptText = buildCompactPrompt(filteredEntries);
     copyTextFallback(promptText);
-    out.innerHTML = `<p>Copied a compact prompt (${promptText.length} chars) to your clipboard. Paste it into <a href="https://gemini.google.com" target="_blank" rel="noopener">gemini.google.com</a>!</p>`;
+    showToast("Prompt copied to clipboard!");
+    out.innerHTML = `<p>Copied a compact prompt (${promptText.length} chars) to your clipboard. Paste it into <a href="https://gemini.google.com/app" target="_blank" rel="noopener">gemini.google.com</a>!</p>`;
     out.classList.remove("hidden");
   });
 }
