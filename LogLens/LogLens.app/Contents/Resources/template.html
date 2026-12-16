@@ -1,0 +1,696 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LogLens — macOS Unified Log Interpreter</title>
+<style>
+  :root {
+    --bg: #f5f5f7;
+    --surface: #ffffff;
+    --surface-alt: #f0f1f4;
+    --border: #d8dbe2;
+    --text: #1d1d1f;
+    --muted: #6e6e73;
+    --accent: #0071e3;
+    --accent-hover: #005bb5;
+    --ai-accent: #6e44ff;
+    --ai-bg: #f6f3ff;
+    --ai-border: #d5c8ff;
+    --fault-bg: #ffe5e7;
+    --fault-fg: #b41626;
+    --error-bg: #fff1db;
+    --error-fg: #a85400;
+    --default-bg: #e7f1ff;
+    --default-fg: #0b57d0;
+    --info-bg: #eceef2;
+    --info-fg: #4a4f59;
+    --insight-bg: #f2f8ff;
+    --insight-border: #b6d4fe;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161618;
+      --surface: #212124;
+      --surface-alt: #2b2b30;
+      --border: #3a3a40;
+      --text: #f5f5f7;
+      --muted: #a1a1a6;
+      --accent: #2997ff;
+      --accent-hover: #4ea9ff;
+      --ai-accent: #a58bff;
+      --ai-bg: #241f38;
+      --ai-border: #483b75;
+      --fault-bg: #4a181d;
+      --fault-fg: #ff8a93;
+      --error-bg: #4a2e0b;
+      --error-fg: #ffb86c;
+      --default-bg: #163056;
+      --default-fg: #82b4ff;
+      --info-bg: #2c2c32;
+      --info-fg: #b8b8c2;
+      --insight-bg: #18273c;
+      --insight-border: #2a4c7a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: var(--sans);
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.45;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  header {
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 14px 24px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand-badge {
+    width: 32px; height: 32px; border-radius: 8px;
+    background: var(--accent); color: #fff;
+    display: grid; place-items: center; font-weight: 700; font-size: 16px;
+  }
+  .brand h1 { margin: 0; font-size: 17px; font-weight: 600; }
+  .brand p { margin: 0; font-size: 12px; color: var(--muted); }
+  .header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  button, .file-btn {
+    font-family: inherit; font-size: 13px; font-weight: 500;
+    border: 1px solid var(--border); background: var(--surface); color: var(--text);
+    padding: 7px 13px; border-radius: 8px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  button:hover, .file-btn:hover { background: var(--surface-alt); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover { background: var(--accent-hover); }
+  button.ai-btn { background: var(--ai-accent); border-color: var(--ai-accent); color: #fff; }
+  button.ai-btn:hover { opacity: 0.9; }
+  button.mini-btn { font-size: 11px; padding: 3px 8px; border-radius: 6px; }
+  button:disabled { opacity: 0.6; cursor: not-allowed; }
+  .container { max-width: 1260px; margin: 0 auto; padding: 18px 24px 40px; }
+  .panel {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; padding: 16px; margin-bottom: 16px;
+  }
+  .ai-panel {
+    background: var(--ai-bg); border: 1px solid var(--ai-border);
+    border-radius: 12px; padding: 16px; margin-bottom: 16px;
+  }
+  .ai-header {
+    display: flex; flex-wrap: wrap; align-items: center;
+    justify-content: space-between; gap: 10px; margin-bottom: 10px;
+  }
+  .ai-header h2 { margin: 0; font-size: 15px; font-weight: 600; }
+  .ai-controls {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px;
+  }
+  .ai-privacy { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
+  .ai-output {
+    margin-top: 12px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px;
+    font-size: 13.5px;
+    line-height: 1.55;
+  }
+  .ai-output h4 { margin: 10px 0 4px; font-size: 13.5px; color: var(--accent); }
+  .ai-output h4:first-child { margin-top: 0; }
+  .ai-output p { margin: 0 0 8px; }
+  .controls-grid { display: grid; gap: 12px; }
+  .control-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .control-label {
+    font-size: 12px; font-weight: 600; text-transform: uppercase;
+    letter-spacing: 0.04em; color: var(--muted); min-width: 90px;
+  }
+  input[type="text"], input[type="password"], select {
+    font-family: inherit; font-size: 13px; padding: 7px 10px;
+    border: 1px solid var(--border); border-radius: 8px;
+    background: var(--surface); color: var(--text);
+  }
+  .filter-inputs {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 10px; flex: 1;
+  }
+  .sev-toggles { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+  .toggle {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 13px; cursor: pointer; user-select: none;
+  }
+  .drop-zone {
+    border: 1px dashed var(--border); border-radius: 10px;
+    padding: 10px 14px; font-size: 12.5px; color: var(--muted);
+    display: flex; flex-wrap: wrap; align-items: center;
+    justify-content: space-between; gap: 10px; background: var(--bg);
+  }
+  .drop-zone.dragover { border-color: var(--accent); background: var(--insight-bg); color: var(--text); }
+  .stats-bar {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px; margin-bottom: 16px;
+  }
+  .stat-card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px 14px;
+  }
+  .stat-card .label { font-size: 12px; color: var(--muted); }
+  .stat-card .value { font-size: 20px; font-weight: 600; margin-top: 2px; }
+  .insights-box {
+    background: var(--insight-bg); border: 1px solid var(--insight-border);
+    border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; font-size: 13px;
+  }
+  .insights-box strong { display: block; margin-bottom: 4px; }
+  .log-list { display: flex; flex-direction: column; gap: 8px; }
+  .log-item {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px 14px;
+  }
+  .log-meta {
+    display: flex; flex-wrap: wrap; align-items: center;
+    gap: 8px; margin-bottom: 6px; font-size: 12px;
+  }
+  .sev-badge {
+    font-weight: 600; font-size: 11px; padding: 2px 8px;
+    border-radius: 999px; text-transform: uppercase;
+  }
+  .sev-Fault { background: var(--fault-bg); color: var(--fault-fg); }
+  .sev-Error { background: var(--error-bg); color: var(--error-fg); }
+  .sev-Default { background: var(--default-bg); color: var(--default-fg); }
+  .sev-Info, .sev-Debug { background: var(--info-bg); color: var(--info-fg); }
+  .proc-tag { font-weight: 600; color: var(--text); }
+  .sub-tag { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .ts-tag { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .log-msg { font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; word-break: break-word; margin: 0; }
+  .log-explain {
+    margin-top: 8px; padding: 8px 10px; border-radius: 8px;
+    background: var(--insight-bg); border: 1px solid var(--insight-border); font-size: 12.5px;
+  }
+  .log-explain .exp-title { font-weight: 600; }
+  .empty-state {
+    text-align: center; padding: 40px 20px; color: var(--muted);
+    background: var(--surface); border: 1px dashed var(--border); border-radius: 12px;
+  }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="brand-badge">L</div>
+    <div>
+      <h1>LogLens</h1>
+      <p id="metaSubtitle">Zero-Dependency macOS Unified Log Interpreter</p>
+    </div>
+  </div>
+  <div class="header-actions">
+    <label class="file-btn">
+      Open .json File
+      <input type="file" id="jsonFileInput" accept=".json,application/json" style="display:none">
+    </label>
+    <button id="exportBtn" class="primary">Export Filtered JSON</button>
+  </div>
+</header>
+
+<div class="container">
+  <div class="panel controls-grid">
+    <div class="control-row">
+      <span class="control-label">Search</span>
+      <div class="filter-inputs">
+        <input type="text" id="filterKeyword" placeholder="Search message keyword…">
+        <input type="text" id="filterProcess" placeholder="Process (e.g. kernel, airportd)…">
+        <input type="text" id="filterSubsystem" placeholder="Subsystem (e.g. com.apple.wifi)…">
+      </div>
+    </div>
+
+    <div class="control-row">
+      <span class="control-label">Severities</span>
+      <div class="sev-toggles">
+        <label class="toggle"><input type="checkbox" class="sev-cb" value="Fault" checked> Fault</label>
+        <label class="toggle"><input type="checkbox" class="sev-cb" value="Error" checked> Error</label>
+        <label class="toggle"><input type="checkbox" class="sev-cb" value="Default" checked> Default</label>
+        <label class="toggle"><input type="checkbox" class="sev-cb" value="Info" checked> Info</label>
+        <label class="toggle"><input type="checkbox" id="hideNoise" checked> <strong>Hide routine chatter</strong></label>
+      </div>
+    </div>
+
+    <div id="dropZone" class="drop-zone">
+      <span>Tip: Drag &amp; drop any <code>log show --style json</code> <code>.json</code> file here to inspect it, or re-run <strong>LogLens.app</strong> / <strong>LogLens.command</strong> for a new live capture.</span>
+    </div>
+  </div>
+
+  <!-- Explain with Gemini Panel -->
+  <div class="ai-panel">
+    <div class="ai-header">
+      <h2>Explain with Gemini (Free Tier)</h2>
+      <div style="font-size:12px;">
+        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Get free API key (no card)</a>
+        &nbsp;·&nbsp;
+        <a href="https://gemini.google.com" target="_blank" rel="noopener">Open Gemini Web</a>
+      </div>
+    </div>
+    <div class="ai-controls">
+      <input type="password" id="geminiApiKey" placeholder="Paste Google AI Studio API key (optional)…" style="flex:1; min-width:220px;">
+      <select id="geminiModel" title="Select free-tier Gemini model">
+        <option value="gemini-3.8-flash" selected>gemini-3.8-flash (default)</option>
+        <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+        <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
+      </select>
+      <label class="toggle" title="Store key in this browser's localStorage">
+        <input type="checkbox" id="rememberKey"> Remember key
+      </label>
+      <button id="explainSummaryBtn" class="ai-btn">Explain Filtered Logs</button>
+      <button id="copyPromptBtn" title="Copy compact prompt to paste into gemini.google.com">Copy Prompt for Gemini</button>
+    </div>
+    <p class="ai-privacy">
+      Privacy note: Free-tier Gemini API prompts may be used by Google to improve products—avoid sending sensitive credentials, tokens, or personal data. No API key? Click <strong>Copy Prompt for Gemini</strong> and paste into <a href="https://gemini.google.com" target="_blank" rel="noopener">gemini.google.com</a>.
+    </p>
+    <div id="geminiOutput" class="ai-output hidden"></div>
+  </div>
+
+  <div id="statsBar" class="stats-bar">
+    <div class="stat-card"><div class="label">Shown Entries</div><div class="value" id="statShown">0</div></div>
+    <div class="stat-card"><div class="label">Faults</div><div class="value" id="statFaults">0</div></div>
+    <div class="stat-card"><div class="label">Errors</div><div class="value" id="statErrors">0</div></div>
+    <div class="stat-card"><div class="label">Noise Hidden</div><div class="value" id="statNoise">0</div></div>
+  </div>
+
+  <div id="insightsBox" class="insights-box hidden"></div>
+  <div id="logList" class="log-list"></div>
+</div>
+
+<!--LOGLENS_DATA_MARKER-->
+
+<script>
+const NOISY_SUBSYSTEMS = new Set([
+  "com.apple.runningboard", "com.apple.xpc", "com.apple.biome",
+  "com.apple.duetactivityscheduler", "com.apple.CoreAnalytics",
+  "com.apple.symptomsd", "com.apple.SkyLight", "com.apple.analyticsd",
+  "com.apple.cloudd", "com.apple.CacheDelete", "com.apple.containermanagerd",
+  "com.apple.lsd"
+]);
+
+const NOISY_PROCESSES = new Set([
+  "runningboardd", "dasd", "analyticsd", "cfprefsd", "distnoted",
+  "lsd", "containermanagerd", "symptomsd", "biomed", "contextstored"
+]);
+
+const EXPLAINER_RULES = [
+  [/EXC_BAD_ACCESS|SIGSEGV/i, "Memory Access Crash (EXC_BAD_ACCESS / SIGSEGV)", "A process tried to read or write invalid memory. Usually indicates a software bug, corrupted plugin, or incompatible binary."],
+  [/EXC_CRASH|SIGABRT/i, "Process Aborted (EXC_CRASH / SIGABRT)", "The app intentionally terminated itself after hitting an unrecoverable internal error or failed assertion."],
+  [/Code=-1009|offline|NSURLErrorNotConnectedToInternet/i, "No Internet Connection (-1009)", "A network request failed because macOS detected no active internet route at that moment."],
+  [/Code=-1001|timed out|ETIMEDOUT/i, "Network Timeout (-1001)", "A connection or request took too long to respond—common with unreachable servers, firewall drops, or slow networks."],
+  [/TCC|kTCCService|Prompting policy for hardened runtime/i, "Privacy & Permissions (TCC)", "macOS Transparency, Consent, and Control (TCC) checked or denied an app's access to protected resources (Camera, Mic, Files, Automation)."],
+  [/trustd|SecTrust|certificate|SSL|TLS/i, "Certificate / TLS Trust Check", "macOS evaluated an SSL/TLS or code-signing certificate. Errors here often mean an expired cert, captive portal, or proxy interception."],
+  [/sandbox|deny\(|Operation not permitted|EPERM|EACCES/i, "Sandbox or Permission Denial", "An app or daemon was blocked from accessing a file, network socket, or system API due to macOS App Sandbox or file permissions."],
+  [/mDNSResponder|DNS|NXDOMAIN|getaddrinfo/i, "DNS / Name Resolution", "System DNS lookup or Bonjour (.local) multicast DNS activity. Failures can point to DNS server issues, VPN conflicts, or offline state."],
+  [/airportd|wifi|assoc|disassoc|roam|802\.11/i, "Wi-Fi Connection Event", "macOS Wi-Fi daemon handling association, roaming, authentication, or link-drop events."],
+  [/thermal|throttl|PROCHOT/i, "Thermal / Power Management", "Hardware temperature or power budget event. Repeated entries can indicate heavy CPU/GPU load or restricted airflow."],
+  [/disk\d+|I\/O error|apfs|unmount|eject/i, "Storage / APFS / Disk Event", "Disk I/O, APFS volume, or external drive mount/eject activity. Repeated I/O errors can warn of a failing cable or drive."],
+  [/authd|PAM|sudo|sshd|authentication/i, "Authentication / Login Event", "User login, sudo elevation, SSH access, or system authorization check."],
+  [/kernel|IOKit|USB/i, "Kernel / Hardware Driver", "Low-level macOS kernel or IOKit driver message, often related to USB devices, Thunderbolt, sleep/wake, or hardware state."]
+];
+
+const LS_KEY_NAME = "loglens_gemini_api_key";
+let rawEntries = [];
+let filteredEntries = [];
+
+function parseRawLogText(text) {
+  const trimmed = (text || "").trim();
+  if (!trimmed) return [];
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) return parsed;
+    if (parsed && typeof parsed === "object") return [parsed];
+  } catch (_) {}
+
+  const out = [];
+  for (const line of trimmed.split(/\r?\n/)) {
+    const clean = line.trim().replace(/,$/, "");
+    if (!clean || clean === "[" || clean === "]") continue;
+    try {
+      const obj = JSON.parse(clean);
+      if (obj && typeof obj === "object") out.push(obj);
+    } catch (_) {}
+  }
+  return out;
+}
+
+function normalizeProcess(item) {
+  if (item.process) return String(item.process);
+  if (item.processImagePath) {
+    const parts = String(item.processImagePath).split("/");
+    return parts[parts.length - 1] || "unknown";
+  }
+  return "unknown";
+}
+
+function isNoisy(item, proc, sev) {
+  const s = sev.toLowerCase();
+  if (s === "error" || s === "fault") return false;
+  if (NOISY_SUBSYSTEMS.has(item.subsystem || "") || NOISY_PROCESSES.has(proc)) return true;
+  if (!(item.eventMessage || "").trim()) return true;
+  return false;
+}
+
+function explainEntry(proc, sub, msg) {
+  const combined = `${proc} ${sub} ${msg}`;
+  for (const [re, title, summary] of EXPLAINER_RULES) {
+    if (re.test(combined)) return { title, summary };
+  }
+  return null;
+}
+
+function renderAll() {
+  const kw = document.getElementById("filterKeyword").value.trim().toLowerCase();
+  const procFilter = document.getElementById("filterProcess").value.trim().toLowerCase();
+  const subFilter = document.getElementById("filterSubsystem").value.trim().toLowerCase();
+  const hideNoise = document.getElementById("hideNoise").checked;
+  const activeSevs = new Set(Array.from(document.querySelectorAll(".sev-cb:checked")).map(cb => cb.value));
+
+  let noiseHidden = 0;
+  let faults = 0;
+  let errors = 0;
+  const procCounts = new Map();
+  const insightCounts = new Map();
+  const matched = [];
+
+  for (let i = rawEntries.length - 1; i >= 0; i--) {
+    const item = rawEntries[i];
+    const sev = item.messageType || "Default";
+    const proc = normalizeProcess(item);
+    const sub = item.subsystem || "";
+    const msg = item.eventMessage || "";
+    const ts = item.timestamp || "";
+
+    if (hideNoise && isNoisy(item, proc, sev)) {
+      noiseHidden++;
+      continue;
+    }
+    if (!activeSevs.has(sev) && !(sev === "Debug" && activeSevs.has("Info"))) continue;
+    if (procFilter && !proc.toLowerCase().includes(procFilter)) continue;
+    if (subFilter && !sub.toLowerCase().includes(subFilter)) continue;
+    if (kw && !msg.toLowerCase().includes(kw) && !proc.toLowerCase().includes(kw) && !sub.toLowerCase().includes(kw)) continue;
+
+    if (sev === "Fault") faults++;
+    if (sev === "Error") errors++;
+    procCounts.set(proc, (procCounts.get(proc) || 0) + 1);
+
+    const exp = explainEntry(proc, sub, msg);
+    if (exp) insightCounts.set(exp.title, (insightCounts.get(exp.title) || 0) + 1);
+
+    matched.push({ timestamp: ts, severity: sev, process: proc, pid: item.processID, subsystem: sub, message: msg, explanation: exp });
+  }
+
+  filteredEntries = matched;
+  document.getElementById("statShown").textContent = matched.length;
+  document.getElementById("statFaults").textContent = faults;
+  document.getElementById("statErrors").textContent = errors;
+  document.getElementById("statNoise").textContent = noiseHidden;
+
+  const insightsBox = document.getElementById("insightsBox");
+  const topInsights = Array.from(insightCounts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 4);
+  const topProcs = Array.from(procCounts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  if (topInsights.length || topProcs.length) {
+    const iStr = topInsights.map(([t, c]) => `${t} (${c})`).join(" · ");
+    const pStr = topProcs.map(([p, c]) => `${p} (${c})`).join(", ");
+    insightsBox.innerHTML =
+      (iStr ? `<strong>Detected Patterns:</strong> ${escapeHtml(iStr)}<br>` : "") +
+      (pStr ? `<strong>Most Active Processes:</strong> ${escapeHtml(pStr)}` : "");
+    insightsBox.classList.remove("hidden");
+  } else {
+    insightsBox.classList.add("hidden");
+  }
+
+  const list = document.getElementById("logList");
+  if (!matched.length) {
+    list.innerHTML = '<div class="empty-state">No matching log entries. Try broadening your filters or dropping a <code>.json</code> log file above.</div>';
+    return;
+  }
+
+  list.innerHTML = matched.slice(0, 600).map((e, idx) => {
+    const exp = e.explanation
+      ? `<div class="log-explain"><span class="exp-title">${escapeHtml(e.explanation.title)}:</span> ${escapeHtml(e.explanation.summary)}</div>`
+      : "";
+    const explainBtn = (e.severity === "Fault" || e.severity === "Error")
+      ? `<button class="mini-btn" onclick="explainSingle(${idx})">Explain</button>`
+      : "";
+    return `
+      <div class="log-item">
+        <div class="log-meta">
+          <span class="sev-badge sev-${escapeHtml(e.severity)}">${escapeHtml(e.severity)}</span>
+          <span class="proc-tag">${escapeHtml(e.process)}${e.pid ? ` (${e.pid})` : ""}</span>
+          ${e.subsystem ? `<span class="sub-tag">${escapeHtml(e.subsystem)}</span>` : ""}
+          ${explainBtn}
+          <span class="ts-tag">${escapeHtml(e.timestamp)}</span>
+        </div>
+        <pre class="log-msg">${escapeHtml(e.message)}</pre>
+        ${exp}
+      </div>`;
+  }).join("");
+}
+
+function buildCompactPrompt(entriesSubset) {
+  const prioritized = [
+    ...entriesSubset.filter(e => e.severity === "Fault"),
+    ...entriesSubset.filter(e => e.severity === "Error"),
+    ...entriesSubset.filter(e => e.severity !== "Fault" && e.severity !== "Error"),
+  ];
+
+  const dedup = new Map();
+  for (const e of prioritized) {
+    const msgShort = (e.message || "").slice(0, 220);
+    const key = `${e.severity}|${e.process}|${e.subsystem}|${msgShort}`;
+    if (dedup.has(key)) {
+      dedup.get(key).count++;
+    } else {
+      dedup.set(key, { ...e, msgShort, count: 1 });
+    }
+    if (dedup.size >= 35) break;
+  }
+
+  const lines = Array.from(dedup.values()).map(d =>
+    `[${d.severity}] (x${d.count}) ${d.process}${d.subsystem ? ` (${d.subsystem})` : ""}: ${d.msgShort}`
+  );
+
+  return [
+    "You are a macOS Unified Log expert. Explain these macOS log entries in plain English for a Mac user.",
+    "Respond using these exact 4 headings:",
+    "1. What happened",
+    "2. Likely cause",
+    "3. Harmless vs. Actionable",
+    "4. Suggested next step",
+    "",
+    "Log summary (prioritizing Faults/Errors, deduplicated):",
+    ...lines,
+  ].join("\n");
+}
+
+function formatGeminiResponse(text) {
+  const lines = String(text || "").split(/\r?\n/);
+  let html = "";
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const headingMatch = line.match(/^(?:#{1,4}\s*|\d+\.\s*\*{0,2}|\*{2})(What happened|Likely cause|Harmless vs\.? Actionable|Suggested next step)\*{0,2}:?\s*(.*)$/i);
+    if (headingMatch) {
+      html += `<h4>${escapeHtml(headingMatch[1])}</h4>`;
+      if (headingMatch[2]) html += `<p>${escapeHtml(headingMatch[2])}</p>`;
+    } else {
+      html += `<p>${escapeHtml(line.replace(/\*\*/g, ""))}</p>`;
+    }
+  }
+  return html || `<p>${escapeHtml(text)}</p>`;
+}
+
+async function callGemini(promptText, label) {
+  const out = document.getElementById("geminiOutput");
+  const apiKey = document.getElementById("geminiApiKey").value.trim();
+  const model = document.getElementById("geminiModel").value;
+
+  if (!apiKey) {
+    copyTextFallback(promptText);
+    out.innerHTML = `<p><strong>No API key entered.</strong> Copied the ${escapeHtml(label)} prompt to your clipboard—paste it into <a href="https://gemini.google.com" target="_blank" rel="noopener">gemini.google.com</a>, or paste a free Google AI Studio key above.</p>`;
+    out.classList.remove("hidden");
+    return;
+  }
+
+  out.innerHTML = `<p>Asking <strong>${escapeHtml(model)}</strong> to explain ${escapeHtml(label)}…</p>`;
+  out.classList.remove("hidden");
+
+  try {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: promptText }] }],
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || data.error) {
+      const msg = (data.error && data.error.message) || `HTTP ${res.status}`;
+      out.innerHTML = `<p style="color:var(--fault-fg)"><strong>Gemini API Error:</strong> ${escapeHtml(msg)}</p>`;
+      return;
+    }
+    const reply = data?.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("\n") || "No response text returned.";
+    out.innerHTML = formatGeminiResponse(reply);
+  } catch (err) {
+    out.innerHTML = `<p style="color:var(--fault-fg)"><strong>Request failed:</strong> ${escapeHtml(err.message)}</p>`;
+  }
+}
+
+window.explainSingle = function(idx) {
+  const entry = filteredEntries[idx];
+  if (!entry) return;
+  const promptText = buildCompactPrompt([entry]);
+  document.getElementById("geminiOutput").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  callGemini(promptText, `${entry.process} ${entry.severity}`);
+};
+
+function copyTextFallback(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).catch(() => legacyCopy(text));
+  } else {
+    legacyCopy(text);
+  }
+}
+
+function legacyCopy(text) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand("copy"); } catch (_) {}
+  document.body.removeChild(ta);
+}
+
+function escapeHtml(str) {
+  return String(str || "").replace(/[&<>"']/g, ch => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[ch]));
+}
+
+function initGeminiControls() {
+  try {
+    const saved = localStorage.getItem(LS_KEY_NAME);
+    if (saved) {
+      document.getElementById("geminiApiKey").value = saved;
+      document.getElementById("rememberKey").checked = true;
+    }
+  } catch (_) {}
+
+  const syncStorage = () => {
+    try {
+      if (document.getElementById("rememberKey").checked) {
+        const val = document.getElementById("geminiApiKey").value.trim();
+        if (val) localStorage.setItem(LS_KEY_NAME, val);
+        else localStorage.removeItem(LS_KEY_NAME);
+      } else {
+        localStorage.removeItem(LS_KEY_NAME);
+      }
+    } catch (_) {}
+  };
+
+  document.getElementById("rememberKey").addEventListener("change", syncStorage);
+  document.getElementById("geminiApiKey").addEventListener("input", syncStorage);
+
+  document.getElementById("explainSummaryBtn").addEventListener("click", () => {
+    if (!filteredEntries.length) {
+      const out = document.getElementById("geminiOutput");
+      out.innerHTML = "<p>No filtered log entries to explain.</p>";
+      out.classList.remove("hidden");
+      return;
+    }
+    const promptText = buildCompactPrompt(filteredEntries);
+    callGemini(promptText, `${filteredEntries.length} filtered logs`);
+  });
+
+  document.getElementById("copyPromptBtn").addEventListener("click", () => {
+    const out = document.getElementById("geminiOutput");
+    if (!filteredEntries.length) {
+      out.innerHTML = "<p>No filtered log entries to build a prompt from.</p>";
+      out.classList.remove("hidden");
+      return;
+    }
+    const promptText = buildCompactPrompt(filteredEntries);
+    copyTextFallback(promptText);
+    out.innerHTML = `<p>Copied a compact prompt (${promptText.length} chars) to your clipboard. Paste it into <a href="https://gemini.google.com" target="_blank" rel="noopener">gemini.google.com</a>!</p>`;
+    out.classList.remove("hidden");
+  });
+}
+
+function loadEmbeddedData() {
+  const metaEl = document.getElementById("loglens-meta");
+  if (metaEl) {
+    try {
+      const meta = JSON.parse(metaEl.textContent);
+      const fb = meta.readOnlyFallback ? " · /tmp fallback" : "";
+      document.getElementById("metaSubtitle").textContent =
+        `${meta.source} · ${meta.range} · ${meta.topic} · ${meta.generatedAt}${fb}`;
+    } catch (_) {}
+  }
+  const dataEl = document.getElementById("loglens-data");
+  if (dataEl) {
+    rawEntries = parseRawLogText(dataEl.textContent);
+  }
+  renderAll();
+}
+
+function handleFileObject(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    rawEntries = parseRawLogText(reader.result);
+    document.getElementById("metaSubtitle").textContent = `Loaded file: ${file.name} (${rawEntries.length} raw entries)`;
+    renderAll();
+  };
+  reader.readAsText(file);
+}
+
+["filterKeyword", "filterProcess", "filterSubsystem"].forEach(id => {
+  document.getElementById(id).addEventListener("input", renderAll);
+});
+document.getElementById("hideNoise").addEventListener("change", renderAll);
+document.querySelectorAll(".sev-cb").forEach(cb => cb.addEventListener("change", renderAll));
+
+document.getElementById("jsonFileInput").addEventListener("change", e => {
+  if (e.target.files && e.target.files[0]) handleFileObject(e.target.files[0]);
+});
+
+const dropZone = document.getElementById("dropZone");
+dropZone.addEventListener("dragover", e => { e.preventDefault(); dropZone.classList.add("dragover"); });
+dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
+dropZone.addEventListener("drop", e => {
+  e.preventDefault();
+  dropZone.classList.remove("dragover");
+  if (e.dataTransfer.files && e.dataTransfer.files[0]) handleFileObject(e.dataTransfer.files[0]);
+});
+
+document.getElementById("exportBtn").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify(filteredEntries, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `loglens-filtered-${new Date().toISOString().slice(0, 19).replace(/:/g, "-")}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+
+initGeminiControls();
+loadEmbeddedData();
+</script>
+</body>
+</html>

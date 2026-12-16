@@ -1,0 +1,180 @@
+#!/bin/sh
+set -u
+
+# Strictly relative to the .app bundle's current location (works with spaces, SSDs, USBs)
+MACOS_DIR="$(cd "$(dirname "$0")" && pwd)"
+CONTENTS_DIR="$(cd "$MACOS_DIR/.." && pwd)"
+APP_BUNDLE_DIR="$(cd "$CONTENTS_DIR/.." && pwd)"
+BUNDLE_PARENT_DIR="$(cd "$APP_BUNDLE_DIR/.." && pwd)"
+RESOURCES_DIR="$CONTENTS_DIR/Resources"
+TEMPLATE_HTML="$RESOURCES_DIR/template.html"
+
+# Resolve portable LogLens-Data folder next to LogLens.app, or fall back to /tmp/LogLens-Data
+DATA_DIR="$BUNDLE_PARENT_DIR/LogLens-Data"
+READ_ONLY_FALLBACK="false"
+if mkdir -p "$DATA_DIR" 2>/dev/null && touch "$DATA_DIR/.write_test" 2>/dev/null; then
+    rm -f "$DATA_DIR/.write_test"
+else
+    DATA_DIR="/tmp/LogLens-Data"
+    READ_ONLY_FALLBACK="true"
+    mkdir -p "$DATA_DIR" 2>/dev/null || true
+fi
+
+LOG_FILE="$DATA_DIR/launch.log"
+{
+    echo "=== LogLens Zero-Dep launch $(date) ==="
+    echo "Script: $0"
+    echo "DATA_DIR=$DATA_DIR (fallback=$READ_ONLY_FALLBACK)"
+} > "$LOG_FILE" 2>&1
+
+if [ ! -f "$TEMPLATE_HTML" ]; then
+    echo "ERROR: template.html missing" >> "$LOG_FILE"
+    /usr/bin/osascript -e 'display dialog "LogLens template.html is missing inside the app bundle." buttons {"OK"} default button "OK" with icon stop with title "LogLens"' >/dev/null 2>&1 || true
+    exit 1
+fi
+
+# Auto-detect .logarchive bundles in the same folder as LogLens.app or LogLens-Data
+DETECTED_ITEMS=""
+for d in "$BUNDLE_PARENT_DIR" "$DATA_DIR"; do
+    if [ -d "$d" ]; then
+        for item in "$d"/*.logarchive; do
+            if [ -e "$item" ]; then
+                NAME="$(basename "$item")"
+                DETECTED_ITEMS="$DETECTED_ITEMS, \"Archive: $NAME\""
+            fi
+        done
+    fi
+done
+
+# 1. Source selection dialog
+SOURCE_CHOICE=$(/usr/bin/osascript <<OSA 2>>"$LOG_FILE"
+set choiceList to {"Live Local Mac", "Choose .logarchive File..."$DETECTED_ITEMS}
+set picked to choose from list choiceList with title "LogLens — Step 1 of 3" with prompt "Select log source to inspect:" default items {"Live Local Mac"}
+if picked is false then return "CANCELLED"
+return item 1 of picked
+OSA
+)
+
+if [ -z "$SOURCE_CHOICE" ] || [ "$SOURCE_CHOICE" = "CANCELLED" ]; then
+    exit 0
+fi
+
+ARCHIVE_PATH=""
+SOURCE_LABEL="Live Local Mac"
+if [ "$SOURCE_CHOICE" = "Choose .logarchive File..." ]; then
+    ARCHIVE_PATH=$(/usr/bin/osascript -e 'POSIX path of (choose file with prompt "Select a .logarchive bundle")' 2>>"$LOG_FILE" || true)
+    if [ -z "$ARCHIVE_PATH" ]; then
+        exit 0
+    fi
+    SOURCE_LABEL="$(basename "$ARCHIVE_PATH")"
+elif printf '%s' "$SOURCE_CHOICE" | grep -q "^Archive: "; then
+    ARCH_NAME="${SOURCE_CHOICE#Archive: }"
+    if [ -e "$BUNDLE_PARENT_DIR/$ARCH_NAME" ]; then
+        ARCHIVE_PATH="$BUNDLE_PARENT_DIR/$ARCH_NAME"
+    elif [ -e "$DATA_DIR/$ARCH_NAME" ]; then
+        ARCHIVE_PATH="$DATA_DIR/$ARCH_NAME"
+    fi
+    SOURCE_LABEL="$ARCH_NAME"
+fi
+
+# 2. Time range selection dialog
+RANGE_CHOICE=$(/usr/bin/osascript <<'OSA' 2>>"$LOG_FILE"
+set picked to choose from list {"Last 15 min", "Last 1 hour", "Last 6 hours", "Last 24 hours"} with title "LogLens — Step 2 of 3" with prompt "Select time range:" default items {"Last 15 min"}
+if picked is false then return "CANCELLED"
+return item 1 of picked
+OSA
+)
+
+if [ -z "$RANGE_CHOICE" ] || [ "$RANGE_CHOICE" = "CANCELLED" ]; then
+    exit 0
+fi
+
+case "$RANGE_CHOICE" in
+    "Last 15 min") LAST_ARG="15m" ;;
+    "Last 1 hour") LAST_ARG="1h" ;;
+    "Last 6 hours") LAST_ARG="6h" ;;
+    "Last 24 hours") LAST_ARG="24h" ;;
+    *) LAST_ARG="15m" ;;
+esac
+
+# 3. Focus preset selection dialog
+TOPIC_CHOICE=$(/usr/bin/osascript <<'OSA' 2>>"$LOG_FILE"
+set picked to choose from list {"All (Filtered)", "Errors & Faults", "Crashes", "Network / Wi-Fi", "Security / Auth", "Kernel / Hardware"} with title "LogLens — Step 3 of 3" with prompt "Select focus preset:" default items {"All (Filtered)"}
+if picked is false then return "CANCELLED"
+return item 1 of picked
+OSA
+)
+
+if [ -z "$TOPIC_CHOICE" ] || [ "$TOPIC_CHOICE" = "CANCELLED" ]; then
+    exit 0
+fi
+
+PREDICATE=""
+case "$TOPIC_CHOICE" in
+    "Errors & Faults")
+        PREDICATE='messageType == error OR messageType == fault'
+        ;;
+    "Crashes")
+        PREDICATE='process == "ReportCrash" OR process == "CrashReporter" OR eventMessage CONTAINS[c] "EXC_" OR eventMessage CONTAINS[c] "segmentation fault" OR eventMessage CONTAINS[c] "crashed"'
+        ;;
+    "Network / Wi-Fi")
+        PREDICATE='subsystem BEGINSWITH "com.apple.wifi" OR subsystem BEGINSWITH "com.apple.network" OR process == "mDNSResponder" OR process == "airportd" OR process == "configd" OR process == "nesessionmanager"'
+        ;;
+    "Security / Auth")
+        PREDICATE='subsystem BEGINSWITH "com.apple.security" OR subsystem BEGINSWITH "com.apple.Authorization" OR subsystem BEGINSWITH "com.apple.TCC" OR process == "authd" OR process == "opendirectoryd" OR process == "sudo" OR process == "sshd" OR process == "trustd"'
+        ;;
+    "Kernel / Hardware")
+        PREDICATE='process == "kernel" OR subsystem BEGINSWITH "com.apple.iokit" OR eventMessage CONTAINS[c] "USB" OR eventMessage CONTAINS[c] "thermal" OR eventMessage CONTAINS[c] "disk" OR eventMessage CONTAINS[c] "panic"'
+        ;;
+esac
+
+/usr/bin/osascript -e 'display notification "Querying macOS Unified Logs…" with title "LogLens"' >/dev/null 2>&1 || true
+
+RAW_JSON="$DATA_DIR/loglens_raw_$$.json"
+REPORT_HTML="$DATA_DIR/LogLens-Report.html"
+ERR_TXT="$DATA_DIR/loglens_err_$$.txt"
+
+LOG_OK=0
+if [ -n "$PREDICATE" ] && [ -n "$ARCHIVE_PATH" ]; then
+    /usr/bin/log show --style json --info --last "$LAST_ARG" --predicate "$PREDICATE" "$ARCHIVE_PATH" > "$RAW_JSON" 2> "$ERR_TXT" || LOG_OK=$?
+elif [ -n "$PREDICATE" ]; then
+    /usr/bin/log show --style json --info --last "$LAST_ARG" --predicate "$PREDICATE" > "$RAW_JSON" 2> "$ERR_TXT" || LOG_OK=$?
+elif [ -n "$ARCHIVE_PATH" ]; then
+    /usr/bin/log show --style json --info --last "$LAST_ARG" "$ARCHIVE_PATH" > "$RAW_JSON" 2> "$ERR_TXT" || LOG_OK=$?
+else
+    /usr/bin/log show --style json --info --last "$LAST_ARG" > "$RAW_JSON" 2> "$ERR_TXT" || LOG_OK=$?
+fi
+
+if [ "$LOG_OK" -ne 0 ] && [ ! -s "$RAW_JSON" ]; then
+    ERR_MSG="$(cat "$ERR_TXT" 2>/dev/null || echo 'Unknown log command error')"
+    echo "log show failed ($LOG_OK): $ERR_MSG" >> "$LOG_FILE"
+    printf '[]' > "$RAW_JSON"
+fi
+
+ESCAPED_JSON="$DATA_DIR/loglens_escaped_$$.json"
+if [ -s "$RAW_JSON" ]; then
+    /usr/bin/sed 's#</#<\\/#g' "$RAW_JSON" > "$ESCAPED_JSON"
+else
+    printf '[]' > "$ESCAPED_JSON"
+fi
+
+ESC_SOURCE="$(printf '%s' "$SOURCE_LABEL" | /usr/bin/sed 's/\\/\\\\/g; s/"/\\"/g')"
+ESC_RANGE="$(printf '%s' "$RANGE_CHOICE" | /usr/bin/sed 's/\\/\\\\/g; s/"/\\"/g')"
+ESC_TOPIC="$(printf '%s' "$TOPIC_CHOICE" | /usr/bin/sed 's/\\/\\\\/g; s/"/\\"/g')"
+ESC_DATADIR="$(printf '%s' "$DATA_DIR" | /usr/bin/sed 's/\\/\\\\/g; s/"/\\"/g')"
+NOW_STR="$(date '+%Y-%m-%d %H:%M:%S')"
+
+# Assemble self-contained HTML report using built-in awk/sed/cat
+{
+    /usr/bin/awk '/<!--LOGLENS_DATA_MARKER-->/{exit} {print}' "$TEMPLATE_HTML"
+    printf '<script id="loglens-meta" type="application/json">{"source":"%s","range":"%s","topic":"%s","dataDir":"%s","readOnlyFallback":%s,"generatedAt":"%s"}</script>\n' \
+        "$ESC_SOURCE" "$ESC_RANGE" "$ESC_TOPIC" "$ESC_DATADIR" "$READ_ONLY_FALLBACK" "$NOW_STR"
+    printf '<script id="loglens-data" type="application/json">\n'
+    cat "$ESCAPED_JSON"
+    printf '\n</script>\n'
+    /usr/bin/awk 'found{print} /<!--LOGLENS_DATA_MARKER-->/{found=1}' "$TEMPLATE_HTML"
+} > "$REPORT_HTML"
+
+rm -f "$RAW_JSON" "$ESCAPED_JSON" "$ERR_TXT"
+
+/usr/bin/open "$REPORT_HTML"
